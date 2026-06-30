@@ -1,0 +1,87 @@
+services:
+  # --- Infraestructura --------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vigia
+      POSTGRES_PASSWORD: vigia
+      POSTGRES_DB: vigia
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vigia"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  evolution-api:
+    image: evoapicloud/evolution-api:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SERVER_URL: http://evolution-api:8080
+      AUTHENTICATION_API_KEY: ${EVOLUTION_APIKEY}
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://vigia:vigia@postgres:5432/evolution?schema=public&sslmode=disable
+      DATABASE_CONNECTION_CLIENT_NAME: vigia
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      CACHE_LOCAL_ENABLED: "true"
+      CACHE_REDIS_ENABLED: "false"
+    volumes:
+      - evolution_instances:/evolution/instances
+    ports:
+      - "8082:8080"   # solo para depurar; el dashboard no lo necesita
+
+  # --- Aplicación (tu app: 1 backend + 1 frontend) ----------------------
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-America/Mexico_City}    # zona horaria local
+      DATABASE_URL: postgresql+psycopg2://vigia:vigia@postgres:5432/vigia
+      VIDEO_SOURCE: ${VIDEO_SOURCE}     # "0" webcam (Linux) o URL rtsp://
+      CAMERA_ID: cam1
+      MODEL_PATH: yolo26n.pt
+      DEVICE: ${DEVICE}                 # "0" GPU, "cpu" si no hay GPU
+      CONF: "0.4"
+      ALERT_COOLDOWN: "300"
+      EVOLUTION_URL: http://evolution-api:8080
+      EVOLUTION_INSTANCE: vigia
+      EVOLUTION_APIKEY: ${EVOLUTION_APIKEY}
+      CAPTURES_DIR: /app/captures
+    volumes:
+      - captures:/app/captures
+    ports:
+      - "8000:8000"
+    # GPU NVIDIA (requiere NVIDIA Container Toolkit en el host).
+    # Si NO tienes GPU, pon DEVICE=cpu en .env y comenta este bloque.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # Webcam local en Linux: descomenta para exponer la cámara al contenedor.
+    # devices:
+    #   - "/dev/video0:/dev/video0"
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on: [backend]
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  evolution_instances:
+  captures:
